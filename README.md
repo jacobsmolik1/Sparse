@@ -4,7 +4,7 @@ A pure-typographic, lowercase, icon-free minimalist Android launcher built with 
 
 ## Install
 
-- [Download Sparse-v1.1.0.apk](https://github.com/jacobsmolik1/Sparse/releases/latest/download/Sparse-v1.1.0.apk) (or browse [Releases](https://github.com/jacobsmolik1/Sparse/releases/latest)).
+- [Download Sparse-v1.1.0.apk](https://github.com/jacobsmolik1/Sparse/raw/master/releases/Sparse-v1.1.0.apk) (also available under [releases/](releases/Sparse-v1.1.0.apk) and [Releases](https://github.com/jacobsmolik1/Sparse/releases/latest)).
 - Requires Android 8.0+ (`minSdk 26`).
 - Open the downloaded `.apk` to install (allow "Install unknown apps" if prompted).
 - Launch **Sparse**, then long-press the home screen → **settings** → **set as default launcher →**.
