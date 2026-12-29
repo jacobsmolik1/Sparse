@@ -2,10 +2,12 @@ package com.sparse.launcher.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
 
 val BG_COLORS = listOf(
@@ -103,16 +105,38 @@ fun SparseTheme(
     fontFamily: FontFamily = FontFamily.SansSerif,
     content: @Composable () -> Unit,
 ) {
+    val isLight = bgColor.luminance() > 0.5f
+    val surfaceTrack = textColor.copy(alpha = 0.16f)
+    val outlineColor = textColor.copy(alpha = 0.35f)
+    val colorScheme = if (isLight) {
+        lightColorScheme(
+            background = bgColor,
+            surface = bgColor,
+            onBackground = textColor,
+            onSurface = textColor,
+            primary = textColor,
+            onPrimary = bgColor,
+            surfaceVariant = surfaceTrack,
+            surfaceContainerHighest = surfaceTrack,
+            outline = outlineColor,
+        )
+    } else {
+        darkColorScheme(
+            background = bgColor,
+            surface = bgColor,
+            onBackground = textColor,
+            onSurface = textColor,
+            primary = textColor,
+            onPrimary = bgColor,
+            surfaceVariant = surfaceTrack,
+            surfaceContainerHighest = surfaceTrack,
+            outline = outlineColor,
+        )
+    }
+
     CompositionLocalProvider(LocalSparseFont provides fontFamily) {
         MaterialTheme(
-            colorScheme = darkColorScheme(
-                background = bgColor,
-                surface = bgColor,
-                onBackground = textColor,
-                onSurface = textColor,
-                primary = textColor,
-                onPrimary = bgColor,
-            ),
+            colorScheme = colorScheme,
             content = content,
         )
     }
@@ -120,3 +144,4 @@ fun SparseTheme(
 
 val MaterialTheme.dimContent: Color
     @Composable get() = colorScheme.onBackground.copy(alpha = 0.45f)
+

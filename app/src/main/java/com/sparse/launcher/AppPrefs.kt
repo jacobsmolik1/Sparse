@@ -17,16 +17,20 @@ class AppPrefs(context: Context) {
         set(value) = prefs.edit().putString(KEY_PINNED, value.joinToString("|")).apply()
 
     var mindfulApps: Set<String>
-        get() = prefs.getStringSet(KEY_MINDFUL, emptySet())!!
-        set(value) = prefs.edit().putStringSet(KEY_MINDFUL, value).apply()
+        get() = prefs.getStringSet(KEY_MINDFUL, emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_MINDFUL, value.toSet()).apply()
 
     var focusModeEnabled: Boolean
         get() = prefs.getBoolean(KEY_FOCUS, false)
         set(value) = prefs.edit().putBoolean(KEY_FOCUS, value).apply()
 
+    var focusEndTimeMs: Long
+        get() = prefs.getLong(KEY_FOCUS_END_TIME, 0L)
+        set(value) = prefs.edit().putLong(KEY_FOCUS_END_TIME, value).apply()
+
     var focusBlockedApps: Set<String>
-        get() = prefs.getStringSet(KEY_FOCUS_BLOCKED, emptySet())!!
-        set(value) = prefs.edit().putStringSet(KEY_FOCUS_BLOCKED, value).apply()
+        get() = prefs.getStringSet(KEY_FOCUS_BLOCKED, emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_FOCUS_BLOCKED, value.toSet()).apply()
 
     var clock24h: Boolean
         get() = prefs.getBoolean(KEY_CLOCK_24H, true)
@@ -65,8 +69,8 @@ class AppPrefs(context: Context) {
         set(value) = prefs.edit().putInt(KEY_TEXT_COLOR, value).apply()
 
     var hiddenApps: Set<String>
-        get() = prefs.getStringSet(KEY_HIDDEN, emptySet())!!
-        set(value) = prefs.edit().putStringSet(KEY_HIDDEN, value).apply()
+        get() = prefs.getStringSet(KEY_HIDDEN, emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_HIDDEN, value.toSet()).apply()
 
     var swipeLeftPackage: String?
         get() = prefs.getString(KEY_SWIPE_LEFT, null)
@@ -86,6 +90,10 @@ class AppPrefs(context: Context) {
         get() = prefs.getBoolean(KEY_SHOW_DATE, true)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_DATE, value).apply()
 
+    var showBattery: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_BATTERY, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_BATTERY, value).apply()
+
     var showWeather: Boolean
         get() = prefs.getBoolean(KEY_SHOW_WEATHER, true)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_WEATHER, value).apply()
@@ -97,6 +105,32 @@ class AppPrefs(context: Context) {
     var hideStatusBar: Boolean
         get() = prefs.getBoolean(KEY_HIDE_STATUS_BAR, false)
         set(value) = prefs.edit().putBoolean(KEY_HIDE_STATUS_BAR, value).apply()
+
+    var doubleTapLock: Boolean
+        get() = prefs.getBoolean(KEY_DOUBLE_TAP_LOCK, true)
+        set(value) = prefs.edit().putBoolean(KEY_DOUBLE_TAP_LOCK, value).apply()
+
+    var autoLaunchSingleMatch: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_LAUNCH_SINGLE, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_LAUNCH_SINGLE, value).apply()
+
+    var drawerAutoKeyboard: Boolean
+        get() = prefs.getBoolean(KEY_DRAWER_AUTO_KEYBOARD, true)
+        set(value) = prefs.edit().putBoolean(KEY_DRAWER_AUTO_KEYBOARD, value).apply()
+
+    // "frequent" | "az"
+    var drawerSort: String
+        get() = prefs.getString(KEY_DRAWER_SORT, "frequent") ?: "frequent"
+        set(value) = prefs.edit().putString(KEY_DRAWER_SORT, value).apply()
+
+    // 3 | 5 | 10
+    var mindfulDelaySec: Int
+        get() = prefs.getInt(KEY_MINDFUL_DELAY_SEC, 3)
+        set(value) = prefs.edit().putInt(KEY_MINDFUL_DELAY_SEC, value).apply()
+
+    var initializedDefaults: Boolean
+        get() = prefs.getBoolean(KEY_INITIALIZED_DEFAULTS, false)
+        set(value) = prefs.edit().putBoolean(KEY_INITIALIZED_DEFAULTS, value).apply()
 
     var fontFamily: String
         get() = prefs.getString(KEY_FONT_FAMILY, "default") ?: "default"
@@ -136,12 +170,13 @@ class AppPrefs(context: Context) {
         prefs.getString("label_$packageName", null)?.takeIf { it.isNotBlank() }
 
     fun setCustomLabel(packageName: String, label: String) =
-        prefs.edit().putString("label_$packageName", label).apply()
+        prefs.edit().putString("label_$packageName", label.trim()).apply()
 
     companion object {
         private const val KEY_PINNED = "pinned_apps_ordered"
         private const val KEY_MINDFUL = "mindful_apps"
         private const val KEY_FOCUS = "focus_mode"
+        private const val KEY_FOCUS_END_TIME = "focus_end_time_ms"
         private const val KEY_FOCUS_BLOCKED = "focus_blocked"
         private const val KEY_CLOCK_24H = "clock_24h"
         private const val KEY_BG_COLOR = "bg_color_index"
@@ -156,10 +191,17 @@ class AppPrefs(context: Context) {
         private const val KEY_SWIPE_RIGHT = "swipe_right_package"
         private const val KEY_SHOW_CLOCK = "show_clock"
         private const val KEY_SHOW_DATE = "show_date"
+        private const val KEY_SHOW_BATTERY = "show_battery"
         private const val KEY_SHOW_WEATHER = "show_weather"
         private const val KEY_SHOW_NOW_PLAYING = "show_now_playing"
         private const val KEY_FONT_FAMILY = "font_family"
         private const val KEY_HIDE_STATUS_BAR = "hide_status_bar"
+        private const val KEY_DOUBLE_TAP_LOCK = "double_tap_lock"
+        private const val KEY_AUTO_LAUNCH_SINGLE = "auto_launch_single"
+        private const val KEY_DRAWER_AUTO_KEYBOARD = "drawer_auto_keyboard"
+        private const val KEY_DRAWER_SORT = "drawer_sort"
+        private const val KEY_MINDFUL_DELAY_SEC = "mindful_delay_sec"
+        private const val KEY_INITIALIZED_DEFAULTS = "initialized_defaults"
         private const val KEY_CLOCK_TAP = "clock_tap_package"
         private const val KEY_WEATHER_TAP = "weather_tap_package"
         private const val KEY_MUSIC_TAP = "music_tap_package"
@@ -167,3 +209,4 @@ class AppPrefs(context: Context) {
         private const val KEY_CALENDAR_TAP = "calendar_tap_package"
     }
 }
+

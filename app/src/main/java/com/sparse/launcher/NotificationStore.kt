@@ -19,4 +19,9 @@ object NotificationStore {
     fun clear() {
         _active.value = emptySet()
     }
+
+    fun replaceAll(pkgs: Set<String>) {
+        _active.value = pkgs
+    }
 }
+

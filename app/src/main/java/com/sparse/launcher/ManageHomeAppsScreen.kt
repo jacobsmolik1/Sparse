@@ -1,10 +1,10 @@
 package com.sparse.launcher
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.sp
 import com.sparse.launcher.ui.theme.LocalSparseFont
 import com.sparse.launcher.ui.theme.dimContent
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ManageHomeAppsScreen(vm: LauncherViewModel) {
     val pinnedApps by vm.pinnedApps.collectAsState()
@@ -30,50 +29,54 @@ fun ManageHomeAppsScreen(vm: LauncherViewModel) {
 
     val unpinned = remember(addQuery, allApps, pinnedApps) {
         val pinnedPkgs = pinnedApps.map { it.packageName }.toSet()
+        val q = addQuery.trim().lowercase()
         allApps
             .filter { it.packageName !in pinnedPkgs }
-            .filter { addQuery.isBlank() || it.displayLabel.lowercase().contains(addQuery.lowercase()) }
+            .filter { q.isBlank() || it.displayLabel.lowercase().contains(q) }
     }
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 56.dp),
+            .systemBarsPadding()
+            .imePadding()
+            .padding(horizontal = 32.dp),
+        contentPadding = PaddingValues(top = 40.dp, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = "home screen apps",
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Light,
-            color = MaterialTheme.colorScheme.onBackground,
-            fontFamily = font,
-        )
-
-        Spacer(Modifier.height(28.dp))
-
-        if (pinnedApps.isEmpty()) {
-            Text(
-                text = "no apps pinned yet — add one below",
-                fontSize = 14.sp,
-                color = MaterialTheme.dimContent,
-                fontFamily = font,
-            )
-        } else {
-            Text(
-                text = "pinned",
-                fontSize = 12.sp,
-                color = MaterialTheme.dimContent,
-                letterSpacing = 1.sp,
-                fontFamily = font,
-            )
-            Spacer(Modifier.height(12.dp))
+        item(key = "__header__") {
+            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                Text(
+                    text = "home screen apps",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Light,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontFamily = font,
+                )
+                if (pinnedApps.isEmpty()) {
+                    Text(
+                        text = "no apps pinned yet — add one below",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.dimContent,
+                        fontFamily = font,
+                    )
+                } else {
+                    Text(
+                        text = "pinned",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.dimContent,
+                        letterSpacing = 1.sp,
+                        fontFamily = font,
+                    )
+                }
+            }
         }
 
-        // Pinned list with reorder + remove
-        pinnedApps.forEachIndexed { index, app ->
+        itemsIndexed(pinnedApps, key = { _, app -> "pinned_${app.id}" }) { index, app ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 6.dp),
+                    .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -92,69 +95,69 @@ fun ManageHomeAppsScreen(vm: LauncherViewModel) {
             }
         }
 
-        Spacer(Modifier.height(32.dp))
-
-        Text(
-            text = "add app",
-            fontSize = 12.sp,
-            color = MaterialTheme.dimContent,
-            letterSpacing = 1.sp,
-            fontFamily = font,
-        )
-        Spacer(Modifier.height(10.dp))
-
-        BasicTextField(
-            value = addQuery,
-            onValueChange = { addQuery = it },
-            singleLine = true,
-            textStyle = TextStyle(
-                fontSize = 16.sp,
-                color = MaterialTheme.colorScheme.onBackground,
-                fontFamily = font,
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            decorationBox = { inner ->
-                if (addQuery.isEmpty()) {
-                    Text(
-                        text = "search…",
-                        fontSize = 16.sp,
-                        color = MaterialTheme.dimContent,
-                        fontFamily = font,
-                    )
-                }
-                inner()
-            },
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(unpinned, key = { it.packageName }) { app ->
+        item(key = "__add_header__") {
+            Column(modifier = Modifier.padding(top = 16.dp)) {
                 Text(
-                    text = app.displayLabel,
-                    fontSize = 16.sp,
+                    text = "add app",
+                    fontSize = 12.sp,
                     color = MaterialTheme.dimContent,
+                    letterSpacing = 1.sp,
                     fontFamily = font,
+                )
+                Spacer(Modifier.height(10.dp))
+                BasicTextField(
+                    value = addQuery,
+                    onValueChange = { addQuery = it },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontFamily = font,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            vm.pinApp(app.packageName)
-                            addQuery = ""
+                        .padding(bottom = 4.dp),
+                    decorationBox = { inner ->
+                        if (addQuery.isEmpty()) {
+                            Text(
+                                text = "search…",
+                                fontSize = 16.sp,
+                                color = MaterialTheme.dimContent,
+                                fontFamily = font,
+                            )
                         }
-                        .padding(vertical = 2.dp),
+                        inner()
+                    },
                 )
             }
         }
 
-        Spacer(Modifier.height(24.dp))
-
-        TextButton(onClick = { vm.back() }, contentPadding = PaddingValues(0.dp)) {
+        items(unpinned, key = { "add_${it.id}" }) { app ->
             Text(
-                text = "done",
+                text = app.displayLabel,
+                fontSize = 16.sp,
                 color = MaterialTheme.dimContent,
                 fontFamily = font,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        vm.pinApp(app.packageName)
+                        addQuery = ""
+                    }
+                    .padding(vertical = 2.dp),
             )
+        }
+
+        item(key = "__done__") {
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = { vm.back() }, contentPadding = PaddingValues(0.dp)) {
+                Text(
+                    text = "done",
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
+                )
+            }
         }
     }
 }

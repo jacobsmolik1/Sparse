@@ -1,5 +1,6 @@
 package com.sparse.launcher
 
+import android.app.Notification
 import android.content.ComponentName
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -13,22 +14,41 @@ class MediaListenerService : NotificationListenerService(),
 
     private var mediaSessionManager: MediaSessionManager? = null
     private val activeControllers = mutableListOf<Pair<MediaController, MediaController.Callback>>()
+    private var currentController: MediaController? = null
+
+    private val transportHandler = object : NowPlayingStore.TransportHandler {
+        override fun togglePlayPause() {
+            val ctrl = currentController ?: return
+            runCatching {
+                val state = ctrl.playbackState?.state
+                if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
+                    ctrl.transportControls.pause()
+                } else {
+                    ctrl.transportControls.play()
+                }
+            }
+        }
+
+        override fun skipNext() {
+            runCatching { currentController?.transportControls?.skipToNext() }
+        }
+
+        override fun skipPrevious() {
+            runCatching { currentController?.transportControls?.skipToPrevious() }
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        NotificationStore.post(sbn.packageName)
+        syncNotifications()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        // Only clear the dot if no remaining notifications from this package
-        val remaining = activeNotifications?.any {
-            it.packageName == sbn.packageName && it.id != sbn.id
-        } ?: false
-        if (!remaining) NotificationStore.remove(sbn.packageName)
+        syncNotifications()
     }
 
     override fun onListenerConnected() {
-        // Seed initial notification set
-        activeNotifications?.forEach { NotificationStore.post(it.packageName) }
+        syncNotifications()
+        NowPlayingStore.setTransportHandler(transportHandler)
         try {
             val msm = getSystemService(MEDIA_SESSION_SERVICE) as MediaSessionManager
             mediaSessionManager = msm
@@ -41,14 +61,15 @@ class MediaListenerService : NotificationListenerService(),
     override fun onListenerDisconnected() {
         mediaSessionManager?.removeOnActiveSessionsChangedListener(this)
         clearCallbacks()
+        currentController = null
+        NowPlayingStore.setTransportHandler(null)
         NowPlayingStore.update(null)
         NotificationStore.clear()
     }
 
     override fun onActiveSessionsChanged(controllers: MutableList<MediaController>?) {
         clearCallbacks()
-        controllers?.filter { it.packageName in SUPPORTED_PACKAGES }
-            ?.forEach { registerController(it) }
+        controllers?.forEach { registerController(it) }
         syncNowPlaying()
     }
 
@@ -68,26 +89,56 @@ class MediaListenerService : NotificationListenerService(),
         activeControllers.clear()
     }
 
+    private fun syncNotifications() {
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        val pkgs = active
+            .asSequence()
+            .filter { sbn ->
+                sbn.packageName != packageName &&
+                    !sbn.isOngoing &&
+                    (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+            }
+            .map { it.packageName }
+            .toSet()
+        NotificationStore.replaceAll(pkgs)
+    }
+
+    private fun hasTitle(ctrl: MediaController): Boolean =
+        !ctrl.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank()
+
     private fun syncNowPlaying() {
-        val playing = activeControllers
-            .map { (ctrl, _) -> ctrl }
-            .firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-        if (playing != null) {
-            val meta = playing.metadata ?: run { NowPlayingStore.update(null); return }
-            val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE) ?: run { NowPlayingStore.update(null); return }
+        val ctrls = activeControllers.map { it.first }
+        val playing = ctrls.firstOrNull { ctrl ->
+            val state = ctrl.playbackState?.state
+            (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) && hasTitle(ctrl)
+        }
+        val selected = playing
+            ?: currentController?.takeIf { prev ->
+                ctrls.any { it.sessionToken == prev.sessionToken } &&
+                    prev.playbackState?.state == PlaybackState.STATE_PAUSED &&
+                    hasTitle(prev)
+            }
+            ?: ctrls.firstOrNull { ctrl ->
+                ctrl.playbackState?.state == PlaybackState.STATE_PAUSED && hasTitle(ctrl)
+            }
+
+        currentController = selected
+        if (selected != null) {
+            val meta = selected.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+            if (title == null) {
+                NowPlayingStore.update(null)
+                return
+            }
             val artist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
                 ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                 ?: ""
-            NowPlayingStore.update(NowPlayingInfo(title, artist))
+            val state = selected.playbackState?.state
+            val isPlaying = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+            NowPlayingStore.update(NowPlayingInfo(title, artist, selected.packageName, isPlaying))
         } else {
             NowPlayingStore.update(null)
         }
     }
-
-    companion object {
-        private val SUPPORTED_PACKAGES = setOf(
-            "com.spotify.music",
-            "com.google.android.apps.youtube.music",
-        )
-    }
 }
+

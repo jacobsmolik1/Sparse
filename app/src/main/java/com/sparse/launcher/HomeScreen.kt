@@ -3,11 +3,14 @@ package com.sparse.launcher
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.os.BatteryManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -26,6 +29,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +42,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -49,15 +54,70 @@ fun HomeScreen(vm: LauncherViewModel) {
     val weatherState by vm.weatherState.collectAsState()
     val calendarEvents by vm.calendarEvents.collectAsState()
     val notifPackages by NotificationStore.active.collectAsState()
+    val focusModeEnabled by vm.focusModeEnabled.collectAsState()
+    val focusEndTimeMs by vm.focusEndTimeMs.collectAsState()
+    val focusBlockedApps by vm.focusBlockedApps.collectAsState()
     val font = LocalSparseFont.current
 
     var time by remember { mutableStateOf(currentTimeStr(theme.clock24h)) }
     var date by remember { mutableStateOf(currentDateStr()) }
+    var batteryLabel by remember { mutableStateOf<String?>(null) }
+    var listenerEnabled by remember { mutableStateOf(NowPlayingStore.isListenerEnabled(ctx)) }
+    var focusRemainingMin by remember { mutableStateOf<Int?>(null) }
+
+    // Minute-aligned clock ticker
     LaunchedEffect(theme.clock24h) {
         while (true) {
             time = currentTimeStr(theme.clock24h)
             date = currentDateStr()
-            delay(10_000)
+            val delayMs = 60_000L - (System.currentTimeMillis() % 60_000L) + 50L
+            delay(delayMs)
+        }
+    }
+
+    // Immediate clock refresh on time/timezone broadcasts
+    DisposableEffect(ctx, theme.clock24h) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                time = currentTimeStr(theme.clock24h)
+                date = currentDateStr()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ctx.registerReceiver(receiver, filter)
+        onDispose { runCatching { ctx.unregisterReceiver(receiver) } }
+    }
+
+    // Battery status listener
+    DisposableEffect(ctx) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                batteryLabel = formatBattery(intent)
+            }
+        }
+        val sticky = ctx.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (sticky != null) batteryLabel = formatBattery(sticky)
+        onDispose { runCatching { ctx.unregisterReceiver(receiver) } }
+    }
+
+    // Keep timed focus label updated
+    LaunchedEffect(focusModeEnabled, focusEndTimeMs) {
+        while (focusModeEnabled && focusEndTimeMs > 0L) {
+            val remainingMs = focusEndTimeMs - System.currentTimeMillis()
+            if (remainingMs <= 0L) {
+                vm.checkFocusExpiry()
+                focusRemainingMin = null
+                break
+            }
+            focusRemainingMin = ceil(remainingMs / 60_000.0).toInt().coerceAtLeast(1)
+            delay(15_000L)
+        }
+        if (!focusModeEnabled || focusEndTimeMs <= 0L) {
+            focusRemainingMin = null
         }
     }
 
@@ -66,6 +126,20 @@ fun HomeScreen(vm: LauncherViewModel) {
     val vertArrangement = theme.verticalLayout.toArrangement()
     val clockSp = theme.clockSize.toClockSp()
     val bodySp = theme.bodySize.toBodySp()
+
+    // Calendar permission launcher (launched sequentially after location if both needed)
+    val calendarPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) vm.refreshCalendar(ctx)
+    }
+
+    fun requestCalendarIfNeeded() {
+        if (theme.showCalendar && !hasCalendarPermission(ctx) && !vm.calendarPermissionAsked) {
+            vm.calendarPermissionAsked = true
+            calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+        }
+    }
 
     // Location permission launcher
     val locationPermLauncher = rememberLauncherForActivityResult(
@@ -79,41 +153,46 @@ fun HomeScreen(vm: LauncherViewModel) {
         } else {
             vm.setWeatherError()
         }
+        requestCalendarIfNeeded()
     }
 
-    // Calendar permission launcher
-    val calendarPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted -> if (granted) vm.refreshCalendar(ctx) }
-
-    // First-time: request permissions or fetch
-    LaunchedEffect(Unit) {
-        if (hasLocationPermission(ctx)) {
-            getLastLocation(ctx)?.let { (lat, lon) ->
-                vm.updateLocation(lat, lon)
-                vm.fetchWeather()
-            } ?: vm.setWeatherError()
-        } else if (!vm.weatherPermissionDenied) {
-            locationPermLauncher.launch(arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-            ))
+    // First-time: request permissions sequentially so Android does not drop the second dialog
+    LaunchedEffect(theme.showWeather, theme.showCalendar) {
+        var launchedLocation = false
+        if (theme.showWeather) {
+            if (hasLocationPermission(ctx)) {
+                getLastLocation(ctx)?.let { (lat, lon) ->
+                    vm.updateLocation(lat, lon)
+                    vm.fetchWeather()
+                } ?: vm.setWeatherError()
+            } else if (!vm.weatherPermissionDenied) {
+                launchedLocation = true
+                locationPermLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    )
+                )
+            }
         }
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR)
-                != PackageManager.PERMISSION_GRANTED) {
-            calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+        if (!launchedLocation) {
+            requestCalendarIfNeeded()
         }
     }
 
-    // Refresh on every resume (repo cache prevents over-fetching)
+    // Refresh on every resume
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (hasLocationPermission(ctx)) {
+        listenerEnabled = NowPlayingStore.isListenerEnabled(ctx)
+        vm.checkFocusExpiry()
+        if (theme.showWeather && hasLocationPermission(ctx)) {
             getLastLocation(ctx)?.let { (lat, lon) ->
                 vm.updateLocation(lat, lon)
                 vm.refreshWeather()
             }
         }
-        vm.refreshCalendar(ctx)
+        if (theme.showCalendar) {
+            vm.refreshCalendar(ctx)
+        }
     }
 
     Box(
@@ -121,11 +200,12 @@ fun HomeScreen(vm: LauncherViewModel) {
             .fillMaxSize()
             // Tap gestures: detectTapGestures uses requireUnconsumed=true by default,
             // so it only fires when NO child (app label) consumed the down event.
-            .pointerInput(Unit) {
+            .pointerInput(theme.doubleTapLock) {
                 var lastTapMs = 0L
                 detectTapGestures(
                     onLongPress = { vm.navigate(Screen.Settings) },
                     onTap = {
+                        if (!theme.doubleTapLock) return@detectTapGestures
                         val now = System.currentTimeMillis()
                         if (now - lastTapMs < 500L) {
                             tryLockScreen(ctx)
@@ -163,12 +243,16 @@ fun HomeScreen(vm: LauncherViewModel) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 32.dp, vertical = 64.dp),
+                .systemBarsPadding()
+                .padding(horizontal = 32.dp, vertical = 40.dp),
             verticalArrangement = vertArrangement,
             horizontalAlignment = horizAlign,
         ) {
-            // Clock / date / weather / now playing block
-            Column(horizontalAlignment = horizAlign) {
+            // Clock / date / battery / focus / weather / now playing / calendar block
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = horizAlign,
+            ) {
                 if (theme.showClock) {
                     Text(
                         text = time,
@@ -178,24 +262,24 @@ fun HomeScreen(vm: LauncherViewModel) {
                         lineHeight = clockSp * 1.05,
                         textAlign = composeTextAlign,
                         fontFamily = font,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (theme.clockTapPackage != null)
-                                    Modifier.clickable { vm.launchByPackage(theme.clockTapPackage!!) }
-                                else Modifier
-                            ),
+                        modifier = Modifier.then(
+                            if (theme.clockTapPackage != null)
+                                Modifier.clickable { vm.launchByPackage(theme.clockTapPackage!!) }
+                            else Modifier
+                        ),
                     )
                 }
+
+                val showBat = theme.showBattery && batteryLabel != null
                 if (theme.showDate) {
+                    val dateText = if (showBat) "$date  ·  $batteryLabel" else date
                     Text(
-                        text = date,
+                        text = dateText,
                         fontSize = bodySp * 0.88f,
                         color = MaterialTheme.dimContent,
                         textAlign = composeTextAlign,
                         fontFamily = font,
                         modifier = Modifier
-                            .fillMaxWidth()
                             .padding(top = 4.dp)
                             .then(
                                 if (theme.calendarTapPackage != null)
@@ -203,7 +287,36 @@ fun HomeScreen(vm: LauncherViewModel) {
                                 else Modifier
                             ),
                     )
+                } else if (showBat) {
+                    Text(
+                        text = batteryLabel!!,
+                        fontSize = bodySp * 0.83f,
+                        color = MaterialTheme.dimContent,
+                        textAlign = composeTextAlign,
+                        fontFamily = font,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                 }
+
+                if (focusModeEnabled) {
+                    val focusText = if (focusRemainingMin != null) {
+                        "focus  ·  ${focusRemainingMin}m"
+                    } else {
+                        "focus"
+                    }
+                    Text(
+                        text = focusText,
+                        fontSize = bodySp * 0.78f,
+                        color = MaterialTheme.dimContent,
+                        letterSpacing = 1.sp,
+                        textAlign = composeTextAlign,
+                        fontFamily = font,
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .clickable { vm.navigate(Screen.FocusSettings) },
+                    )
+                }
+
                 if (theme.showWeather) {
                     WeatherLine(
                         state = weatherState,
@@ -216,7 +329,8 @@ fun HomeScreen(vm: LauncherViewModel) {
                 }
                 if (theme.showNowPlaying) {
                     NowPlayingLine(
-                        ctx = ctx,
+                        isEnabled = listenerEnabled,
+                        horizAlign = horizAlign,
                         textAlign = composeTextAlign,
                         bodySp = bodySp,
                         font = font,
@@ -244,25 +358,42 @@ fun HomeScreen(vm: LauncherViewModel) {
             }
 
             // Pinned apps
+            val appSpacing = when {
+                pinnedApps.size >= 9 -> 8.dp
+                pinnedApps.size >= 7 -> 12.dp
+                else -> 18.dp
+            }
             Column(
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(appSpacing),
                 horizontalAlignment = horizAlign,
             ) {
-                pinnedApps.forEach { app ->
+                if (pinnedApps.isEmpty()) {
                     Text(
-                        text = if (app.packageName in notifPackages) "${app.displayLabel} ·" else app.displayLabel,
-                        fontSize = bodySp,
-                        color = MaterialTheme.colorScheme.onBackground,
+                        text = "swipe up for apps  ·  long press for settings",
+                        fontSize = bodySp * 0.78f,
+                        color = MaterialTheme.dimContent,
                         textAlign = composeTextAlign,
                         fontFamily = font,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = { vm.launchApp(app) },
-                                onLongClick = { vm.navigate(Screen.AppSettings(app)) },
-                            )
-                            .padding(vertical = 4.dp),
                     )
+                } else {
+                    pinnedApps.forEach { app ->
+                        val isBlocked = focusModeEnabled && app.packageName in focusBlockedApps
+                        val hasNotif = app.packageName in notifPackages
+                        Text(
+                            text = if (hasNotif) "${app.displayLabel} ·" else app.displayLabel,
+                            fontSize = bodySp,
+                            color = if (isBlocked) MaterialTheme.dimContent else MaterialTheme.colorScheme.onBackground,
+                            textAlign = composeTextAlign,
+                            fontFamily = font,
+                            modifier = Modifier
+                                .combinedClickable(
+                                    onClick = { vm.launchApp(app) },
+                                    onLongClick = { vm.navigate(Screen.AppSettings(app)) },
+                                )
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                        )
+                    }
                 }
             }
         }
@@ -278,7 +409,7 @@ private fun WeatherLine(
     tapPackage: String?,
     onTap: (String) -> Unit,
 ) {
-    val baseMod = Modifier.fillMaxWidth().padding(top = 6.dp)
+    val baseMod = Modifier.padding(top = 6.dp)
     when (state) {
         is WeatherState.Ready -> {
             val unit = if (state.isFahrenheit) "°F" else "°C"
@@ -307,7 +438,8 @@ private fun WeatherLine(
 
 @Composable
 private fun NowPlayingLine(
-    ctx: android.content.Context,
+    isEnabled: Boolean,
+    horizAlign: Alignment.Horizontal,
     textAlign: TextAlign,
     bodySp: TextUnit,
     font: androidx.compose.ui.text.font.FontFamily,
@@ -315,7 +447,6 @@ private fun NowPlayingLine(
     onTap: (String) -> Unit,
 ) {
     val info by NowPlayingStore.nowPlaying.collectAsState()
-    val isEnabled = remember { NowPlayingStore.isListenerEnabled(ctx) }
     if (isEnabled && info != null) {
         val nowInfo = info!!
         val displayText = if (nowInfo.artist.isNotBlank()) {
@@ -323,17 +454,55 @@ private fun NowPlayingLine(
         } else {
             nowInfo.title
         }
-        Text(
-            text = displayText,
-            fontSize = bodySp * 0.83f,
-            color = MaterialTheme.dimContent,
-            textAlign = textAlign,
-            fontFamily = font,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp)
-                .then(if (tapPackage != null) Modifier.clickable { onTap(tapPackage) } else Modifier),
-        )
+        val targetPkg = tapPackage ?: nowInfo.packageName
+        Column(
+            modifier = Modifier.padding(top = 6.dp),
+            horizontalAlignment = horizAlign,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = displayText,
+                fontSize = bodySp * 0.83f,
+                color = MaterialTheme.dimContent,
+                textAlign = textAlign,
+                fontFamily = font,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clickable { onTap(targetPkg) },
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "‹",
+                    fontSize = bodySp * 0.95f,
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
+                    modifier = Modifier
+                        .clickable { NowPlayingStore.skipPrevious() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+                Text(
+                    text = if (nowInfo.isPlaying) "❚❚" else "▶",
+                    fontSize = bodySp * 0.72f,
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
+                    modifier = Modifier
+                        .clickable { NowPlayingStore.togglePlayPause() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+                Text(
+                    text = "›",
+                    fontSize = bodySp * 0.95f,
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
+                    modifier = Modifier
+                        .clickable { NowPlayingStore.skipNext() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+        }
     }
 }
 
@@ -351,7 +520,6 @@ private fun CalendarBlock(
     val clickMod = if (tapPackage != null) Modifier.clickable { onTap(tapPackage) } else Modifier
     Column(
         modifier = Modifier
-            .fillMaxWidth()
             .padding(top = 10.dp)
             .then(clickMod),
         horizontalAlignment = horizAlign,
@@ -365,7 +533,8 @@ private fun CalendarBlock(
                 color = MaterialTheme.dimContent,
                 textAlign = textAlign,
                 fontFamily = font,
-                modifier = Modifier.fillMaxWidth(),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -410,8 +579,23 @@ private fun currentTimeStr(clock24h: Boolean): String {
 private fun currentDateStr(): String =
     LocalDate.now().format(DateTimeFormatter.ofPattern("EEE, MMM d"))
 
+private fun formatBattery(intent: Intent): String? {
+    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+    if (level < 0 || scale <= 0) return null
+    val pct = (level * 100) / scale
+    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+    val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+        status == BatteryManager.BATTERY_STATUS_FULL
+    return if (charging) "$pct%+" else "$pct%"
+}
+
 private fun hasLocationPermission(ctx: Context): Boolean =
     ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+
+private fun hasCalendarPermission(ctx: Context): Boolean =
+    ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR) ==
         PackageManager.PERMISSION_GRANTED
 
 @SuppressLint("MissingPermission")
@@ -431,7 +615,7 @@ private fun tryLockScreen(ctx: Context) {
     val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val admin = ComponentName(ctx, SparseDeviceAdmin::class.java)
     if (dpm.isAdminActive(admin)) {
-        dpm.lockNow()
+        runCatching { dpm.lockNow() }
     }
 }
 

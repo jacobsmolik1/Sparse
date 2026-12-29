@@ -28,21 +28,36 @@ private fun targetTitle(target: String) = when (target) {
     else -> target
 }
 
+private fun currentPackageForTarget(theme: ThemeState, target: String): String? = when (target) {
+    "swipeLeft" -> theme.swipeLeftPackage
+    "swipeRight" -> theme.swipeRightPackage
+    "clockTap" -> theme.clockTapPackage
+    "weatherTap" -> theme.weatherTapPackage
+    "musicTap" -> theme.musicTapPackage
+    "calendarTap" -> theme.calendarTapPackage
+    else -> null
+}
+
 @Composable
 fun PickAppScreen(vm: LauncherViewModel, target: String) {
     val font = LocalSparseFont.current
     val allApps by vm.allApps.collectAsState()
+    val theme by vm.themeState.collectAsState()
+    val selectedPkg = currentPackageForTarget(theme, target)
     var query by remember { mutableStateOf("") }
 
     val filtered = remember(query, allApps) {
-        if (query.isBlank()) allApps
-        else allApps.filter { it.displayLabel.lowercase().contains(query.lowercase()) }
+        val q = query.trim().lowercase()
+        if (q.isBlank()) allApps
+        else allApps.filter { it.displayLabel.lowercase().contains(q) }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 56.dp),
+            .systemBarsPadding()
+            .imePadding()
+            .padding(horizontal = 32.dp, vertical = 40.dp),
     ) {
         Text(
             text = targetTitle(target),
@@ -65,7 +80,9 @@ fun PickAppScreen(vm: LauncherViewModel, target: String) {
                 fontFamily = font,
             ),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
             decorationBox = { inner ->
                 if (query.isEmpty()) {
                     Text(
@@ -86,11 +103,13 @@ fun PickAppScreen(vm: LauncherViewModel, target: String) {
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item {
+            item(key = "__none__") {
+                val isSelected = selectedPkg == null
                 Text(
-                    text = "none",
+                    text = if (isSelected) "none  ✓" else "none",
                     fontSize = 17.sp,
-                    color = MaterialTheme.dimContent,
+                    fontWeight = if (isSelected) FontWeight.Normal else FontWeight.Light,
+                    color = if (isSelected) MaterialTheme.colorScheme.onBackground else MaterialTheme.dimContent,
                     fontFamily = font,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -98,11 +117,13 @@ fun PickAppScreen(vm: LauncherViewModel, target: String) {
                         .padding(vertical = 4.dp),
                 )
             }
-            items(filtered, key = { it.packageName }) { app ->
+            items(filtered, key = { it.id }) { app ->
+                val isSelected = app.packageName == selectedPkg
                 Text(
-                    text = app.displayLabel,
+                    text = if (isSelected) "${app.displayLabel}  ✓" else app.displayLabel,
                     fontSize = 17.sp,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    fontWeight = if (isSelected) FontWeight.Normal else FontWeight.Light,
+                    color = if (isSelected) MaterialTheme.colorScheme.onBackground else MaterialTheme.dimContent,
                     fontFamily = font,
                     modifier = Modifier
                         .fillMaxWidth()

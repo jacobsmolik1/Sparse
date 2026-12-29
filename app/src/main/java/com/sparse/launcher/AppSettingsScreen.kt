@@ -1,8 +1,14 @@
 package com.sparse.launcher
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -11,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -20,22 +27,39 @@ import com.sparse.launcher.ui.theme.dimContent
 
 @Composable
 fun AppSettingsScreen(vm: LauncherViewModel, app: AppInfo) {
+    val ctx = LocalContext.current
     val prefs = vm.prefs
     val font = LocalSparseFont.current
     val pinnedApps by vm.pinnedApps.collectAsState()
+    val mindfulApps by vm.mindfulApps.collectAsState()
+    val focusBlockedApps by vm.focusBlockedApps.collectAsState()
+    val hiddenApps by vm.hiddenApps.collectAsState()
+    val theme by vm.themeState.collectAsState()
+
     val isPinned = pinnedApps.any { it.packageName == app.packageName }
-    var isMindful by remember { mutableStateOf(app.packageName in prefs.mindfulApps) }
-    var isFocusBlocked by remember { mutableStateOf(app.packageName in prefs.focusBlockedApps) }
-    var isHidden by remember { mutableStateOf(app.packageName in prefs.hiddenApps) }
-    var labelText by remember { mutableStateOf(prefs.getCustomLabel(app.packageName) ?: "") }
-    val opensToday = remember { vm.usage.getOpensToday(app.packageName) }
-    var dailyLimit by remember { mutableIntStateOf(prefs.getDailyLimit(app.packageName)) }
+    val isMindful = app.packageName in mindfulApps
+    val isFocusBlocked = app.packageName in focusBlockedApps
+    val isHidden = app.packageName in hiddenApps
+    var labelText by remember(app.packageName) { mutableStateOf(prefs.getCustomLabel(app.packageName) ?: "") }
+    val opensToday = remember(app.packageName) { vm.usage.getOpensToday(app.packageName) }
+    val opens7d = remember(app.packageName) { vm.usage.getOpensLast7Days(app.packageName) }
+    var dailyLimit by remember(app.packageName) { mutableIntStateOf(prefs.getDailyLimit(app.packageName)) }
+
+    fun saveAndBack() {
+        vm.setCustomLabel(app.packageName, labelText)
+        vm.back()
+    }
+
+    BackHandler { saveAndBack() }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp, vertical = 56.dp),
-        verticalArrangement = Arrangement.spacedBy(28.dp),
+            .verticalScroll(rememberScrollState())
+            .systemBarsPadding()
+            .imePadding()
+            .padding(horizontal = 32.dp, vertical = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         Column {
             Text(
@@ -87,7 +111,7 @@ fun AppSettingsScreen(vm: LauncherViewModel, app: AppInfo) {
                     fontFamily = font,
                 )
                 Text(
-                    text = "3s delay before opening",
+                    text = "${theme.mindfulDelaySec}s delay before opening",
                     fontSize = 12.sp,
                     color = MaterialTheme.dimContent,
                     fontFamily = font,
@@ -95,10 +119,7 @@ fun AppSettingsScreen(vm: LauncherViewModel, app: AppInfo) {
             }
             Switch(
                 checked = isMindful,
-                onCheckedChange = { checked ->
-                    isMindful = checked
-                    vm.toggleMindful(app.packageName)
-                },
+                onCheckedChange = { vm.toggleMindful(app.packageName) },
             )
         }
 
@@ -123,10 +144,7 @@ fun AppSettingsScreen(vm: LauncherViewModel, app: AppInfo) {
             }
             Switch(
                 checked = isFocusBlocked,
-                onCheckedChange = { checked ->
-                    isFocusBlocked = checked
-                    vm.toggleFocusBlocked(app.packageName)
-                },
+                onCheckedChange = { vm.toggleFocusBlocked(app.packageName) },
             )
         }
 
@@ -144,7 +162,6 @@ fun AppSettingsScreen(vm: LauncherViewModel, app: AppInfo) {
             Switch(
                 checked = isHidden,
                 onCheckedChange = { checked ->
-                    isHidden = checked
                     if (checked) vm.hideApp(app.packageName)
                     else vm.unhideApp(app.packageName)
                 },
@@ -172,12 +189,14 @@ fun AppSettingsScreen(vm: LauncherViewModel, app: AppInfo) {
                     fontSize = 20.sp,
                     color = if (dailyLimit > 0) MaterialTheme.colorScheme.onBackground else MaterialTheme.dimContent,
                     fontFamily = font,
-                    modifier = Modifier.clickable {
-                        if (dailyLimit > 0) {
-                            dailyLimit -= 1
-                            prefs.setDailyLimit(app.packageName, dailyLimit)
+                    modifier = Modifier
+                        .clickable {
+                            if (dailyLimit > 0) {
+                                dailyLimit -= 1
+                                vm.setDailyLimit(app.packageName, dailyLimit)
+                            }
                         }
-                    },
+                        .padding(horizontal = 4.dp),
                 )
                 Text(
                     text = if (dailyLimit == 0) "no limit" else "$dailyLimit opens",
@@ -190,23 +209,43 @@ fun AppSettingsScreen(vm: LauncherViewModel, app: AppInfo) {
                     fontSize = 20.sp,
                     color = if (dailyLimit < 50) MaterialTheme.colorScheme.onBackground else MaterialTheme.dimContent,
                     fontFamily = font,
-                    modifier = Modifier.clickable {
-                        if (dailyLimit < 50) {
-                            dailyLimit += 1
-                            prefs.setDailyLimit(app.packageName, dailyLimit)
+                    modifier = Modifier
+                        .clickable {
+                            if (dailyLimit < 50) {
+                                dailyLimit += 1
+                                vm.setDailyLimit(app.packageName, dailyLimit)
+                            }
                         }
-                    },
+                        .padding(horizontal = 4.dp),
                 )
             }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "custom label",
-                fontSize = 14.sp,
-                color = MaterialTheme.dimContent,
-                fontFamily = font,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "custom label",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
+                )
+                if (labelText.isNotEmpty()) {
+                    Text(
+                        text = "reset",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.dimContent,
+                        fontFamily = font,
+                        modifier = Modifier.clickable {
+                            labelText = ""
+                            vm.setCustomLabel(app.packageName, "")
+                        },
+                    )
+                }
+            }
             BasicTextField(
                 value = labelText,
                 onValueChange = { labelText = it },
@@ -233,33 +272,53 @@ fun AppSettingsScreen(vm: LauncherViewModel, app: AppInfo) {
         }
 
         Text(
-            text = "opened today: $opensToday",
+            text = "opened today: $opensToday  ·  7 days: $opens7d",
             fontSize = 14.sp,
             color = MaterialTheme.dimContent,
             fontFamily = font,
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            TextButton(onClick = { vm.back() }) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "app info →",
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontFamily = font,
+                modifier = Modifier.clickable {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", app.packageName, null)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { ctx.startActivity(intent) }
+                },
+            )
+            if (!app.isSystemApp) {
                 Text(
-                    text = "cancel",
+                    text = "uninstall →",
+                    fontSize = 15.sp,
                     color = MaterialTheme.dimContent,
                     fontFamily = font,
+                    modifier = Modifier.clickable {
+                        val intent = Intent(Intent.ACTION_DELETE).apply {
+                            data = Uri.fromParts("package", app.packageName, null)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { ctx.startActivity(intent) }
+                        vm.goHome()
+                    },
                 )
             }
-            TextButton(onClick = {
-                vm.setCustomLabel(app.packageName, labelText)
-                vm.back()
-            }) {
-                Text(
-                    text = "save",
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontFamily = font,
-                )
-            }
+        }
+
+        TextButton(
+            onClick = { saveAndBack() },
+            contentPadding = PaddingValues(0.dp),
+        ) {
+            Text(
+                text = "done",
+                color = MaterialTheme.colorScheme.onBackground,
+                fontFamily = font,
+            )
         }
     }
 }

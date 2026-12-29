@@ -1,7 +1,16 @@
 package com.sparse.launcher
 
+import android.Manifest
+import android.app.admin.DevicePolicyManager
+import android.app.role.RoleManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +30,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.sparse.launcher.ui.theme.BG_COLORS
 import com.sparse.launcher.ui.theme.BG_COLOR_NAMES
 import com.sparse.launcher.ui.theme.LocalSparseFont
@@ -32,14 +44,69 @@ import com.sparse.launcher.ui.theme.dimContent
 @Composable
 fun SettingsScreen(vm: LauncherViewModel) {
     val theme by vm.themeState.collectAsState()
+    val allApps by vm.allApps.collectAsState()
+    val hiddenApps by vm.hiddenApps.collectAsState()
+    val focusModeEnabled by vm.focusModeEnabled.collectAsState()
     val font = LocalSparseFont.current
     val ctx = LocalContext.current
+
+    var isDefaultLauncher by remember { mutableStateOf(isSparseDefaultLauncher(ctx)) }
+    var isAdminActive by remember { mutableStateOf(isDeviceAdminActive(ctx)) }
+    var isListenerEnabled by remember { mutableStateOf(NowPlayingStore.isListenerEnabled(ctx)) }
+    var hasLocationPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasCalendarPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val roleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        isDefaultLauncher = isSparseDefaultLauncher(ctx)
+    }
+
+    val adminLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        isAdminActive = isDeviceAdminActive(ctx)
+    }
+
+    val locationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        hasLocationPerm = perms.values.any { it }
+    }
+
+    val calendarPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCalendarPerm = granted
+        if (granted) vm.refreshCalendar(ctx)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        isDefaultLauncher = isSparseDefaultLauncher(ctx)
+        isAdminActive = isDeviceAdminActive(ctx)
+        isListenerEnabled = NowPlayingStore.isListenerEnabled(ctx)
+        hasLocationPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        hasCalendarPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALENDAR) ==
+            PackageManager.PERMISSION_GRANTED
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp, vertical = 56.dp),
+            .systemBarsPadding()
+            .padding(horizontal = 32.dp, vertical = 40.dp),
         verticalArrangement = Arrangement.spacedBy(36.dp),
     ) {
         Text(
@@ -49,6 +116,44 @@ fun SettingsScreen(vm: LauncherViewModel) {
             color = MaterialTheme.colorScheme.onBackground,
             fontFamily = font,
         )
+
+        // Default launcher status
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SectionLabel("default launcher", font)
+            if (isDefaultLauncher) {
+                Text(
+                    text = "sparse is your default launcher",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
+                )
+            } else {
+                TextButton(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val rm = ctx.getSystemService(RoleManager::class.java)
+                            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME) && !rm.isRoleHeld(RoleManager.ROLE_HOME)) {
+                                roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_HOME))
+                                return@TextButton
+                            }
+                        }
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(Settings.ACTION_HOME_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    },
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(
+                        text = "set as default launcher →",
+                        fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontFamily = font,
+                    )
+                }
+            }
+        }
 
         // Home screen apps
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -72,12 +177,74 @@ fun SettingsScreen(vm: LauncherViewModel) {
             )
         }
 
+        // Focus & wellbeing
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionLabel("focus & wellbeing", font)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        text = "focus mode",
+                        fontSize = 16.sp,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontFamily = font,
+                    )
+                    Text(
+                        text = "blocks flagged apps",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.dimContent,
+                        fontFamily = font,
+                    )
+                }
+                Switch(
+                    checked = focusModeEnabled,
+                    onCheckedChange = { checked -> vm.setFocusMode(checked) },
+                )
+            }
+            TextButton(
+                onClick = { vm.navigate(Screen.FocusSettings) },
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                Text(
+                    text = "focus & wellbeing →",
+                    fontSize = 16.sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontFamily = font,
+                )
+            }
+        }
+
+        // Drawer preferences
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionLabel("drawer", font)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OptionChip(label = "frequent", selected = theme.drawerSort == "frequent", font = font) {
+                    vm.setDrawerSort("frequent")
+                }
+                OptionChip(label = "a–z", selected = theme.drawerSort == "az", font = font) {
+                    vm.setDrawerSort("az")
+                }
+            }
+            ToggleRow("auto-open keyboard", theme.drawerAutoKeyboard, font) {
+                vm.setDrawerAutoKeyboard(it)
+            }
+            ToggleRow("auto-launch single match", theme.autoLaunchSingleMatch, font) {
+                vm.setAutoLaunchSingleMatch(it)
+            }
+        }
+
         // Font section
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionLabel("font", font)
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 listOf("default", "serif", "mono").forEach { opt ->
-                    ClockFormatOption(label = opt, selected = theme.fontFamily == opt, font = font) {
+                    OptionChip(label = opt, selected = theme.fontFamily == opt, font = font) {
                         vm.setFontFamily(opt)
                     }
                 }
@@ -87,39 +254,76 @@ fun SettingsScreen(vm: LauncherViewModel) {
         // Show / hide section
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionLabel("show / hide", font)
-            listOf(
-                "clock" to theme.showClock,
-                "date" to theme.showDate,
-                "weather" to theme.showWeather,
-                "now playing" to theme.showNowPlaying,
-                "calendar" to theme.showCalendar,
-                "status bar" to !theme.hideStatusBar,
-            ).forEach { (label, checked) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontFamily = font,
-                    )
-                    Switch(
-                        checked = checked,
-                        onCheckedChange = { v ->
-                            when (label) {
-                                "clock" -> vm.setShowClock(v)
-                                "date" -> vm.setShowDate(v)
-                                "weather" -> vm.setShowWeather(v)
-                                "now playing" -> vm.setShowNowPlaying(v)
-                                "calendar" -> vm.setShowCalendar(v)
-                                "status bar" -> vm.setHideStatusBar(!v)
-                            }
-                        },
-                    )
-                }
+            ToggleRow("clock", theme.showClock, font) { vm.setShowClock(it) }
+            ToggleRow("date", theme.showDate, font) { vm.setShowDate(it) }
+            ToggleRow("battery", theme.showBattery, font) { vm.setShowBattery(it) }
+            ToggleRow("weather", theme.showWeather, font) { vm.setShowWeather(it) }
+            if (theme.showWeather && !hasLocationPerm) {
+                Text(
+                    text = "grant location permission →",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
+                    modifier = Modifier.clickable {
+                        locationPermLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            )
+                        )
+                    },
+                )
+            }
+            ToggleRow("now playing", theme.showNowPlaying, font) { vm.setShowNowPlaying(it) }
+            ToggleRow("calendar", theme.showCalendar, font) { vm.setShowCalendar(it) }
+            if (theme.showCalendar && !hasCalendarPerm) {
+                Text(
+                    text = "grant calendar permission →",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
+                    modifier = Modifier.clickable {
+                        calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+                    },
+                )
+            }
+            ToggleRow("status bar", !theme.hideStatusBar, font) { vm.setHideStatusBar(!it) }
+        }
+
+        // Double-tap to sleep & Device Admin
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionLabel("double-tap to sleep", font)
+            ToggleRow("enabled", theme.doubleTapLock, font) { vm.setDoubleTapLock(it) }
+            if (isAdminActive) {
+                Text(
+                    text = "deactivate device admin",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
+                    modifier = Modifier.clickable {
+                        val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                        val admin = ComponentName(ctx, SparseDeviceAdmin::class.java)
+                        runCatching { dpm.removeActiveAdmin(admin) }
+                        isAdminActive = isDeviceAdminActive(ctx)
+                    },
+                )
+            } else {
+                Text(
+                    text = "enable device admin →",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontFamily = font,
+                    modifier = Modifier.clickable {
+                        val admin = ComponentName(ctx, SparseDeviceAdmin::class.java)
+                        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                            .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
+                            .putExtra(
+                                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                                "Allows double-tap on the home screen to lock the device.",
+                            )
+                        adminLauncher.launch(intent)
+                    },
+                )
             }
         }
 
@@ -130,10 +334,10 @@ fun SettingsScreen(vm: LauncherViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ClockFormatOption(label = "24h", selected = theme.clock24h, font = font) {
+                OptionChip(label = "24h", selected = theme.clock24h, font = font) {
                     vm.setClock24h(true)
                 }
-                ClockFormatOption(label = "12h", selected = !theme.clock24h, font = font) {
+                OptionChip(label = "12h", selected = !theme.clock24h, font = font) {
                     vm.setClock24h(false)
                 }
             }
@@ -146,10 +350,10 @@ fun SettingsScreen(vm: LauncherViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ClockFormatOption(label = "°F", selected = theme.useFahrenheit, font = font) {
+                OptionChip(label = "°F", selected = theme.useFahrenheit, font = font) {
                     vm.setUseFahrenheit(true)
                 }
-                ClockFormatOption(label = "°C", selected = !theme.useFahrenheit, font = font) {
+                OptionChip(label = "°C", selected = !theme.useFahrenheit, font = font) {
                     vm.setUseFahrenheit(false)
                 }
             }
@@ -160,7 +364,7 @@ fun SettingsScreen(vm: LauncherViewModel) {
             SectionLabel("clock size", font)
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 listOf("small", "medium", "large").forEach { opt ->
-                    ClockFormatOption(label = opt, selected = theme.clockSize == opt, font = font) {
+                    OptionChip(label = opt, selected = theme.clockSize == opt, font = font) {
                         vm.setClockSize(opt)
                     }
                 }
@@ -172,7 +376,7 @@ fun SettingsScreen(vm: LauncherViewModel) {
             SectionLabel("text size", font)
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 listOf("small", "medium", "large").forEach { opt ->
-                    ClockFormatOption(label = opt, selected = theme.bodySize == opt, font = font) {
+                    OptionChip(label = opt, selected = theme.bodySize == opt, font = font) {
                         vm.setBodySize(opt)
                     }
                 }
@@ -184,7 +388,7 @@ fun SettingsScreen(vm: LauncherViewModel) {
             SectionLabel("text alignment", font)
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 listOf("left", "center", "right").forEach { opt ->
-                    ClockFormatOption(label = opt, selected = theme.textAlign == opt, font = font) {
+                    OptionChip(label = opt, selected = theme.textAlign == opt, font = font) {
                         vm.setTextAlign(opt)
                     }
                 }
@@ -196,7 +400,7 @@ fun SettingsScreen(vm: LauncherViewModel) {
             SectionLabel("vertical layout", font)
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 listOf("spread", "top", "center", "bottom").forEach { opt ->
-                    ClockFormatOption(label = opt, selected = theme.verticalLayout == opt, font = font) {
+                    OptionChip(label = opt, selected = theme.verticalLayout == opt, font = font) {
                         vm.setVerticalLayout(opt)
                     }
                 }
@@ -212,19 +416,13 @@ fun SettingsScreen(vm: LauncherViewModel) {
         // Tap targets section
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionLabel("tap actions", font)
-            val allAppsVal = vm.allApps.collectAsState().value
             listOf(
-                "clock" to (allAppsVal.find { it.packageName == theme.clockTapPackage }?.displayLabel ?: "none"),
-                "weather" to (allAppsVal.find { it.packageName == theme.weatherTapPackage }?.displayLabel ?: "none"),
-                "music" to (allAppsVal.find { it.packageName == theme.musicTapPackage }?.displayLabel ?: "none"),
-                "calendar" to (allAppsVal.find { it.packageName == theme.calendarTapPackage }?.displayLabel ?: "none"),
-            ).forEach { (label, appLabel) ->
-                val target = when (label) {
-                    "clock" -> "clockTap"
-                    "weather" -> "weatherTap"
-                    "music" -> "musicTap"
-                    else -> "calendarTap"
-                }
+                Triple("clock", "clockTap", theme.clockTapPackage),
+                Triple("weather", "weatherTap", theme.weatherTapPackage),
+                Triple("music", "musicTap", theme.musicTapPackage),
+                Triple("calendar", "calendarTap", theme.calendarTapPackage),
+            ).forEach { (label, target, pkg) ->
+                val appLabel = allApps.find { it.packageName == pkg }?.displayLabel ?: "none"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -245,17 +443,15 @@ fun SettingsScreen(vm: LauncherViewModel) {
         // Swipe gestures section
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionLabel("swipe gestures", font)
-            val swipeLeftLabel = vm.allApps.collectAsState().value
-                .find { it.packageName == theme.swipeLeftPackage }?.displayLabel ?: "none"
-            val swipeRightLabel = vm.allApps.collectAsState().value
-                .find { it.packageName == theme.swipeRightPackage }?.displayLabel ?: "none"
+            val swipeLeftLabel = allApps.find { it.packageName == theme.swipeLeftPackage }?.displayLabel ?: "none"
+            val swipeRightLabel = allApps.find { it.packageName == theme.swipeRightPackage }?.displayLabel ?: "none"
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "left →",
+                    text = "swipe left",
                     fontSize = 16.sp,
                     color = MaterialTheme.colorScheme.onBackground,
                     fontFamily = font,
@@ -265,7 +461,7 @@ fun SettingsScreen(vm: LauncherViewModel) {
                     fontSize = 16.sp,
                     color = MaterialTheme.dimContent,
                     fontFamily = font,
-                    modifier = Modifier.clickable { vm.navigate(Screen.PickSwipeApp("left")) },
+                    modifier = Modifier.clickable { vm.navigate(Screen.PickApp("swipeLeft")) },
                 )
             }
             Row(
@@ -274,7 +470,7 @@ fun SettingsScreen(vm: LauncherViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "right →",
+                    text = "swipe right",
                     fontSize = 16.sp,
                     color = MaterialTheme.colorScheme.onBackground,
                     fontFamily = font,
@@ -284,7 +480,7 @@ fun SettingsScreen(vm: LauncherViewModel) {
                     fontSize = 16.sp,
                     color = MaterialTheme.dimContent,
                     fontFamily = font,
-                    modifier = Modifier.clickable { vm.navigate(Screen.PickSwipeApp("right")) },
+                    modifier = Modifier.clickable { vm.navigate(Screen.PickApp("swipeRight")) },
                 )
             }
         }
@@ -292,7 +488,6 @@ fun SettingsScreen(vm: LauncherViewModel) {
         // Hidden apps section
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionLabel("hidden apps", font)
-            val hiddenCount = remember(vm.prefs.hiddenApps) { vm.prefs.hiddenApps.size }
             TextButton(
                 onClick = { vm.navigate(Screen.HiddenApps) },
                 contentPadding = PaddingValues(0.dp),
@@ -304,8 +499,9 @@ fun SettingsScreen(vm: LauncherViewModel) {
                     fontFamily = font,
                 )
             }
+            val count = hiddenApps.size
             Text(
-                text = "$hiddenCount apps hidden",
+                text = if (count == 1) "1 app hidden" else "$count apps hidden",
                 fontSize = 13.sp,
                 color = MaterialTheme.dimContent,
                 fontFamily = font,
@@ -314,7 +510,8 @@ fun SettingsScreen(vm: LauncherViewModel) {
 
         // Background color
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionLabel("background", font)
+            val activeBgName = BG_COLOR_NAMES.getOrElse(theme.bgColorIndex) { BG_COLOR_NAMES[0] }
+            SectionLabel("background  ·  ${activeBgName.lowercase()}", font)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -322,7 +519,6 @@ fun SettingsScreen(vm: LauncherViewModel) {
                 BG_COLORS.forEachIndexed { i, color ->
                     ColorSwatch(
                         color = color,
-                        label = BG_COLOR_NAMES[i],
                         selected = i == theme.bgColorIndex,
                         onClick = { vm.setBgColor(i) },
                     )
@@ -332,7 +528,8 @@ fun SettingsScreen(vm: LauncherViewModel) {
 
         // Text color
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionLabel("text color", font)
+            val activeTextName = TEXT_COLOR_NAMES.getOrElse(theme.textColorIndex) { TEXT_COLOR_NAMES[0] }
+            SectionLabel("text color  ·  ${activeTextName.lowercase()}", font)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -340,7 +537,6 @@ fun SettingsScreen(vm: LauncherViewModel) {
                 TEXT_COLORS.forEachIndexed { i, color ->
                     ColorSwatch(
                         color = color,
-                        label = TEXT_COLOR_NAMES[i],
                         selected = i == theme.textColorIndex,
                         onClick = { vm.setTextColor(i) },
                     )
@@ -348,49 +544,15 @@ fun SettingsScreen(vm: LauncherViewModel) {
             }
         }
 
-        // Focus mode
+        // Music widget & notification dots section
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionLabel("focus mode", font)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                var focusMode by remember { mutableStateOf(vm.prefs.focusModeEnabled) }
-                Column {
-                    Text(
-                        text = "enabled",
-                        fontSize = 16.sp,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontFamily = font,
-                    )
-                    Text(
-                        text = "blocks flagged apps",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.dimContent,
-                        fontFamily = font,
-                    )
-                }
-                Switch(
-                    checked = focusMode,
-                    onCheckedChange = { checked ->
-                        focusMode = checked
-                        vm.prefs.focusModeEnabled = checked
-                    },
-                )
-            }
-        }
-
-        // Music widget section
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionLabel("music widget", font)
+            SectionLabel("music widget & dots", font)
             Text(
-                text = "supports Spotify and YouTube Music",
+                text = "works with any active media session and shows subtle notification dots on app labels",
                 fontSize = 13.sp,
                 color = MaterialTheme.dimContent,
                 fontFamily = font,
             )
-            val isListenerEnabled = remember { NowPlayingStore.isListenerEnabled(ctx) }
             if (!isListenerEnabled) {
                 Text(
                     text = "enable notification access →",
@@ -398,11 +560,20 @@ fun SettingsScreen(vm: LauncherViewModel) {
                     color = MaterialTheme.colorScheme.onBackground,
                     fontFamily = font,
                     modifier = Modifier.clickable {
-                        ctx.startActivity(
-                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
                     },
+                )
+            } else {
+                Text(
+                    text = "notification access enabled",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.dimContent,
+                    fontFamily = font,
                 )
             }
         }
@@ -413,6 +584,7 @@ fun SettingsScreen(vm: LauncherViewModel) {
             listOf(
                 "swipe up → app drawer",
                 "swipe down → notifications",
+                "swipe left / right → custom apps",
                 "double-tap home → sleep",
                 "long press home → settings",
                 "long press app → app settings",
@@ -437,6 +609,31 @@ fun SettingsScreen(vm: LauncherViewModel) {
 }
 
 @Composable
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    font: androidx.compose.ui.text.font.FontFamily,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            fontSize = 16.sp,
+            color = MaterialTheme.colorScheme.onBackground,
+            fontFamily = font,
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+
+@Composable
 private fun SectionLabel(text: String, font: androidx.compose.ui.text.font.FontFamily) {
     Text(
         text = text,
@@ -448,7 +645,7 @@ private fun SectionLabel(text: String, font: androidx.compose.ui.text.font.FontF
 }
 
 @Composable
-private fun ClockFormatOption(
+private fun OptionChip(
     label: String,
     selected: Boolean,
     font: androidx.compose.ui.text.font.FontFamily,
@@ -468,19 +665,40 @@ private fun ClockFormatOption(
 @Composable
 private fun ColorSwatch(
     color: androidx.compose.ui.graphics.Color,
-    label: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val borderMod = if (selected) {
+        Modifier.border(2.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
+    } else {
+        Modifier.border(1.dp, MaterialTheme.dimContent.copy(alpha = 0.4f), CircleShape)
+    }
     Box(
         modifier = Modifier
             .size(32.dp)
             .clip(CircleShape)
             .background(color)
-            .then(
-                if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
-                else Modifier
-            )
+            .then(borderMod)
             .clickable(onClick = onClick),
     )
+}
+
+private fun isSparseDefaultLauncher(ctx: Context): Boolean {
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+    val ri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ctx.packageManager.resolveActivity(
+            intent,
+            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+        )
+    } else {
+        @Suppress("DEPRECATION")
+        ctx.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+    }
+    return ri?.activityInfo?.packageName == ctx.packageName
+}
+
+private fun isDeviceAdminActive(ctx: Context): Boolean {
+    val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val admin = ComponentName(ctx, SparseDeviceAdmin::class.java)
+    return dpm.isAdminActive(admin)
 }
